@@ -129,7 +129,9 @@ async function leer(p){
   const env=await graph('GET',p);
   if(env===null)return null;
   const d=aparato(),firma=env&&env.firmas&&env.firmas[d.dispositivo];
-  if(typeof firma!=='string'||firma!==await firmar({ruta:p,contenido:env.contenido}))
+  if(typeof firma!=='string')
+    throw fallo(425,'El TPV aún no ha preparado estos datos para este aparato. Si lo acabas de emparejar, espera un par de minutos.');
+  if(firma!==await firmar({ruta:p,contenido:env.contenido}))
     throw fallo(409,'Estos datos no vienen firmados por el TPV para este aparato, así que no se muestran.');
   return env.contenido;
 }
@@ -342,13 +344,17 @@ function vistaRemota(v){
   if(v==='carta'){$('v-informe').hidden=true;mostrarCarta();}else clearTimeout(espera);
 }
 async function sello(){  // a qué hora publicó el TPV lo que se ve (en el móvil el pie del menú no se ve)
-  try{const a=await leer('datos/actualizado.json');if(!a)return;
+  try{const a=await leer('datos/actualizado.json');
+    if(!a)throw fallo(425,'');
+    S.removeItem('lc.esperas');
     const t='Datos del TPV de las '+new Date(a.hora).toLocaleString('es-ES',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})+'.';
     document.querySelector('.rail .foot').textContent=t;
     let p=$('remota-sello');
     if(!p){p=Object.assign(document.createElement('p'),{id:'remota-sello',className:'note'});$('alert').before(p);}
     p.textContent=t;}
-  catch{}
+  catch(e){  // recién emparejado: el TPV tarda hasta un minuto en firmar para este aparato; se vuelve a mirar solo
+    const n=Number(S.getItem('lc.esperas')||0);
+    if(e.status===425&&n<12){S.setItem('lc.esperas',n+1);setTimeout(()=>{if(vista!=='carta')location.reload();},(cfg.intervalo||15)*1000);}}
 }
 
 const css=document.createElement('style');
