@@ -144,7 +144,15 @@ async function dia(d){
   if(!x)throw fallo(404,'El TPV no ha publicado esta jornada (quizá no se abrió caja ese día).');
   return x;
 }
-async function api(u){
+// Un periodo que el TPV publica: un día, o un mes entero (o lo que va de él).
+function periodo(a,b){
+  if(DIA.test(a||'')&&a===b)return a;
+  const ultimo=a&&new Date(Date.UTC(+a.slice(0,4),+a.slice(5,7),0)).toISOString().slice(0,10);
+  if(DIA.test(a||'')&&a.endsWith('-01')&&a.slice(0,7)===(b||'').slice(0,7)
+     &&(b===ultimo||b>=new Date().toISOString().slice(0,10)))return a.slice(0,7);
+  throw fallo(400,'Desde fuera del bar se ve un día o un mes (Hoy, Este mes o Mes anterior).');
+}
+async function api(u,init){
   const kind=u.pathname.split('/').pop(),q=u.searchParams,a=q.get('desde'),b=q.get('hasta');
   if(kind==='resumen')return (await dia(q.get('fecha'))).resumen;
   if(kind==='tickets'){
@@ -153,15 +161,17 @@ async function api(u){
     return q.get('incidencias')?{...t,tickets:t.tickets.filter(x=>x.estado==='pendiente')}:t;
   }
   if(kind==='ventas'||kind==='contabilidad'){
-    if(a===b)return (await dia(a))[kind];
-    const ultimo=a&&new Date(Date.UTC(+a.slice(0,4),+a.slice(5,7),0)).toISOString().slice(0,10);
-    if(DIA.test(a||'')&&a.endsWith('-01')&&a.slice(0,7)===(b||'').slice(0,7)
-       &&(b===ultimo||b>=new Date().toISOString().slice(0,10))){
-      const m=await leer(`datos/meses/${a.slice(0,7)}.json`);
-      if(!m)throw fallo(404,'El TPV aún no ha publicado este mes.');
-      return m[kind];
-    }
-    throw fallo(400,'Desde fuera del bar se ve un día o un mes (Hoy, Este mes o Mes anterior).');
+    const p=periodo(a,b);
+    if(p===a)return (await dia(a))[kind];
+    const m=await leer(`datos/meses/${p}.json`);
+    if(!m)throw fallo(404,'El TPV aún no ha publicado este mes.');
+    return m[kind];
+  }
+  if(kind==='clientes'){
+    if(init&&init.method==='POST')return cambiarCliente(JSON.parse(init.body));
+    const c=await leer('datos/clientes.json');
+    if(!c)throw fallo(404,'El TPV aún no ha publicado los clientes. Necesita la versión 2026-12-30.41 o posterior.');
+    return c;
   }
   throw fallo(404,'Esto solo se puede ver en el bar.');
 }
@@ -169,11 +179,49 @@ window.fetch=async(input,init)=>{
   const u=new URL(typeof input==='string'?input:input.url,location.href);
   if(!u.pathname.startsWith('/api/prototipo/gestion/'))return nativo(input,init);
   let status=200,body;
-  try{body=await api(u);}
+  try{body=await api(u,init);}
   catch(e){if(e instanceof Entrar){portada();e=fallo(401,'Hay que volver a entrar con Microsoft.');}
     status=e.status||500;body={error:e.message};}
   return new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json'}});
 };
+
+// ---- Clientes: cada alta, cambio o borrado va firmado al TPV, que es quien lo comprueba y lo guarda ----
+function nifValido(n){  // como f00/record.py: para avisar al momento y no un minuto después
+  const L='TRWAGMYFPDXBNJZSQVHLCKE',C='JABCDEFGHI';
+  if(/^[0-9XYZ]\d{7}[A-Z]$/.test(n))return n[8]===L[Number(n.slice(0,8).replace(/^[XYZ]/,x=>'XYZ'.indexOf(x)))%23];
+  if(!/^[ABCDEFGHJNPQRSUVW]\d{7}[0-9A-J]$/.test(n))return false;
+  const s=[...n.slice(1,8)].reduce((t,d,i)=>t+(i%2?+d:Math.floor(2*d/10)+2*d%10),0),k=(10-s%10)%10;
+  return ('PQRSNW'.includes(n[0])?C[k]:'ABEH'.includes(n[0])?String(k):k+C[k]).includes(n[8]);
+}
+async function cambiarCliente(b){
+  const nif=b.nif.toUpperCase().replace(/[- ]/g,''),borrar=b.accion==='borrar';
+  if(!borrar){
+    if(!nifValido(nif))throw fallo(422,'El NIF no es válido. Revisa números y letra.');
+    if(!b.nombre.trim()||b.domicilio.trim().length<5)throw fallo(422,'Escribe el nombre o razón social y el domicilio del cliente.');
+    if(b.correo.trim()&&!/^[^\s@,;]+@[^\s@,;]+\.[a-z]{2,24}$/i.test(b.correo.trim()))
+      throw fallo(422,'El correo no es válido. Escribe uno solo, como nombre@empresa.es.');
+  }
+  await mandar([{tipo:'cliente',...b,nif}],0,{cliente:true,texto:borrar?`Borrar ${nif}`:b.nombre.trim()});
+  estados().catch(e=>{if(e instanceof Entrar)portada();});
+  return {aviso:'Enviado al TPV. Lo guarda en un minuto si está encendido; si no, al encenderse.'};
+}
+
+// ---- Descargas: el Excel de contabilidad y el PDF de una factura, ya hechos y firmados por el TPV ----
+const TIPOS={excel:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',factura:'application/pdf'};
+async function bajar(b){
+  const excel=b.dataset.bajar==='excel',cual=excel?periodo($('desde').value,$('hasta').value):b.dataset.numero;
+  const x=await leer(excel?`datos/excel/${cual}.json`:`datos/facturas/${cual}.json`);
+  if(!x)throw fallo(404,excel?'El TPV aún no ha publicado el Excel de este periodo.':'El TPV aún no ha publicado esta factura.');
+  const url=URL.createObjectURL(new Blob([Uint8Array.from(atob(excel?x.xlsx:x.pdf),c=>c.charCodeAt(0))],{type:TIPOS[b.dataset.bajar]}));
+  const a=Object.assign(document.createElement('a'),{href:url,download:excel?`lc1985-contabilidad-${cual}.xlsx`:`Factura ${cual}.pdf`});
+  document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);
+}
+document.addEventListener('click',async e=>{
+  const b=e.target.closest('button[data-bajar]');if(!b)return;
+  b.disabled=true;
+  try{await bajar(b);}catch(err){err instanceof Entrar?portada():alert(err.message);}
+  finally{b.disabled=false;}
+});
 
 // ---- Portada: sin emparejar, o falta entrar ----
 function portada(aviso){
@@ -229,14 +277,17 @@ function guardarEnviados(items){  // mezcla con lo guardado: otra pestaña o un 
   L.setItem('lc.enviados',JSON.stringify([...byId.values()].sort((a,b)=>b.creado.localeCompare(a.creado)).slice(0,30)));
 }
 async function enviar(cambios,texto){
-  if(enviados().some(x=>!x.estado))
+  if(enviados().some(x=>!x.estado&&!x.cliente))
     throw fallo(409,'Espera a que el TPV conteste el cambio anterior (abajo sale como «Enviado»). Si el TPV está apagado, lo hará al encenderse.');
+  await mandar(cambios,carta.revision_catalogo,{texto});
+}
+async function mandar(cambios,revision,datos){
   const d=aparato();
   const id='g-'+Date.now().toString(36)+'-'+hex(crypto.getRandomValues(new Uint8Array(6)));
-  const body={id,dispositivo:d.dispositivo,creado:new Date().toISOString(),revision_catalogo:carta.revision_catalogo,cambios};
+  const body={id,dispositivo:d.dispositivo,creado:new Date().toISOString(),revision_catalogo:revision,cambios};
   body.firma=await firmar(body);
   await graph('PUT',`cambios/${id}.json`,JSON.stringify(body));
-  guardarEnviados([{id,texto,creado:body.creado}]);
+  guardarEnviados([{id,...datos,creado:body.creado}]);
 }
 const fila=x=>{
   if(!x.estado)return `<li class="enviado"><span class="state open">Enviado</span> ${esc(x.texto)} <small class="note">esperando al TPV</small></li>`;
@@ -246,23 +297,26 @@ const fila=x=>{
 };
 async function estados(){
   clearTimeout(espera);
-  const list=$('remota-cambios');if(!list)return;
-  const items=enviados();let pendiente=false,revision=0;
+  const deClientes=vista==='clientes',list=$(deClientes?'remota-clientes':'remota-cambios');if(!list)return;
+  const items=enviados().filter(x=>!!x.cliente===deClientes);let pendiente=false,revision=0,aplicado=false;
+  const pintar=()=>{list.innerHTML=items.filter((x,i)=>!deClientes||i<5||!x.estado).map(fila).join('')||(deClientes?'':'<li class="note">Aún no has enviado cambios desde este aparato.</li>');};
+  pintar();
   await Promise.all(items.filter(x=>!x.estado).map(async x=>{  // lo ya contestado no se vuelve a pedir
     let e=null;try{e=await leer(`estado/${x.id}.json`);}catch(err){if(err instanceof Entrar)throw err;}
     if(!e||e.id!==x.id){pendiente=true;return;}
     Object.assign(x,{estado:e.estado,motivo:e.motivo||'',hora:e.hora||''});
-    if(e.estado==='aplicado')revision=Math.max(revision,e.revision_catalogo||0);
+    if(e.estado==='aplicado'){aplicado=true;revision=Math.max(revision,e.revision_catalogo||0);}
   }));
   guardarEnviados(items);
-  list.innerHTML=items.map(fila).join('')||'<li class="note">Aún no has enviado cambios desde este aparato.</li>';
-  if(revision>carta.revision_catalogo){  // recarga solo cuando la carta publicada ya es la nueva
+  pintar();
+  if(deClientes&&aplicado){await window.recargarClientes();if(!pendiente)$('clout').textContent='';}
+  if(!deClientes&&revision>carta.revision_catalogo){  // recarga solo cuando la carta publicada ya es la nueva
     const nueva=await leer('datos/carta.json').catch(()=>null);
     if(nueva&&nueva.revision_catalogo>=revision&&vista==='carta')return mostrarCarta(nueva);
     pendiente=true;
   }
-  if(pendiente&&vista==='carta')espera=setTimeout(()=>estados().catch(e=>{
-    if(e instanceof Entrar)portada();else $('carta-aviso').textContent=e.message;}),(cfg.intervalo||30)*1000);
+  if(pendiente&&vista===(deClientes?'clientes':'carta'))espera=setTimeout(()=>estados().catch(e=>{
+    if(e instanceof Entrar)portada();else $(deClientes?'clout':'carta-aviso').textContent=e.message;}),(cfg.intervalo||30)*1000);
 }
 async function mostrarCarta(ya){
   const box=$('v-carta');
@@ -342,6 +396,7 @@ async function mostrarCarta(ya){
 function vistaRemota(v){
   vista=v;$('v-carta').hidden=v!=='carta';
   if(v==='carta'){$('v-informe').hidden=true;mostrarCarta();}else clearTimeout(espera);
+  if(v==='clientes')estados().catch(e=>{if(e instanceof Entrar)portada();});
 }
 async function sello(){  // a qué hora publicó el TPV lo que se ve (en el móvil el pie del menú no se ve)
   try{const a=await leer('datos/actualizado.json');
@@ -370,6 +425,10 @@ css.textContent=`#remota-portada{position:fixed;inset:0;background:var(--paper);
 #remota-sello{margin:6px 0 0}
 .remota-alta label.check{display:flex;align-items:center;gap:6px}.remota-alta p{flex-basis:100%;margin:0}
 .remota-lista{list-style:none;padding:0;margin:0;display:grid;gap:6px}
+#remota-clientes{margin-top:12px}
+#v-clientes button{font:inherit;border:1px solid var(--wine);background:#fff;color:var(--wine);border-radius:6px;padding:8px 14px;min-height:40px;cursor:pointer}
+#v-clientes button[type="submit"]{background:var(--wine);color:#fff}#cllist td button{margin:2px 0}button.bajar{font:inherit;font-size:13px;border:1px solid var(--wine);background:#fff;color:var(--wine);border-radius:6px;padding:4px 10px;cursor:pointer}
+button[data-bajar]:disabled{opacity:.5}
 .remota-carta td.acciones{white-space:nowrap}.remota-carta tr.retirado td{color:var(--soft)}
 #v-carta .scroll{overflow-x:auto;max-width:100%}`;
 document.head.append(css);
