@@ -36,8 +36,8 @@ async function firmar(obj){
   return hex(await crypto.subtle.sign('HMAC',llave,enc.encode(canon(body))));
 }
 async function olvidar(){
-  for(const k of ['lc.aparato','lc.enviados','lc.revision','lc.borrador'])L.removeItem(k);
-  S.removeItem('lc.token');llave=null;await almacen('readwrite',st=>st.delete('aparato'));
+  for(const k of ['lc.aparato','lc.enviados','lc.revision','lc.borrador','lc.sello'])L.removeItem(k);
+  llave=null;await almacen('readwrite',st=>st.delete('aparato'));
 }
 
 // ---- Configuración de esta instalación (config.json junto a la app) ----
@@ -63,13 +63,42 @@ async function emparejar(){
   catch{throw Error('El código del QR no es válido. Vuelve a emparejar desde el TPV.');}
   const antes=aparato();
   if(antes&&antes.dispositivo===d.dispositivo)return false;
-  if(antes&&!confirm(`Este aparato ya está emparejado con el TPV (${antes.dispositivo}). ¿Cambiarlo por ${d.dispositivo}?\n\nHazlo solo si acabas de escanear tú el QR en la pantalla del TPV.`))return false;
+  if(!confirm((antes?`Este aparato ya está emparejado con el TPV (${antes.dispositivo}). ¿Cambiarlo por ${d.dispositivo}?`:'¿Emparejar este aparato con el TPV del bar?')
+    +'\n\nHazlo solo si acabas de escanear tú el QR en la pantalla del TPV.'))return false;
+  await guardarLlave(d);
+  return true;
+}
+async function guardarLlave(d){
   await olvidar();
   const key=await crypto.subtle.importKey('raw',unb64(d.llave),{name:'HMAC',hash:'SHA-256'},false,['sign']);
   await almacen('readwrite',st=>st.put(key,'aparato'));
   L.setItem('lc.aparato',JSON.stringify({dispositivo:d.dispositivo}));llave=key;
   if(navigator.storage&&navigator.storage.persist)navigator.storage.persist().catch(()=>{});
-  return true;
+}
+// Un ordenador sin cámara: se escribe el código que enseña el TPV. La llave viene de SharePoint cifrada con él.
+const limpio=t=>t.toUpperCase().replace(/O/g,'0').replace(/[IL]/g,'1').replace(/[^0-9A-Z]/g,'');
+async function descifrar(codigo,e){
+  const base=await crypto.subtle.importKey('raw',enc.encode(codigo),'PBKDF2',false,['deriveKey']);
+  const clave=await crypto.subtle.deriveKey({name:'PBKDF2',hash:'SHA-256',salt:unb64(e.sal),iterations:600000},base,{name:'AES-GCM',length:256},false,['decrypt']);
+  return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(e.iv)},clave,unb64(e.datos))));
+}
+async function canjear(){
+  const codigo=S.getItem('lc.codigo');
+  let probado='';
+  for(let n=0;n<12;n++){  // el TPV puede tardar en subirlo: hasta dos minutos
+    if(n)await new Promise(r=>setTimeout(r,(cfg.intervalo||10)*1000));
+    portada('Buscando el TPV… Puede tardar un par de minutos.');
+    const e=await graph('GET','estado/emparejar.json');
+    if(!e||!e.datos||e.datos===probado)continue;
+    probado=e.datos;
+    let d;try{d=await descifrar(codigo,e);}catch{continue;}  // otro código, o el anterior
+    S.removeItem('lc.codigo');
+    if(!(new Date(d.caduca)>new Date()))throw Error('El código ha caducado. Pide otro en el TPV.');
+    if(d.v!==1||!/^d-[0-9a-f]{12}$/.test(d.dispositivo)||unb64(d.llave).length!==32)throw Error('El código no es válido. Pide otro en el TPV.');
+    return guardarLlave(d);
+  }
+  S.removeItem('lc.codigo');
+  throw Error('No encuentro ese código. Mira que esté bien escrito y que el TPV esté encendido y con internet, o pide otro.');
 }
 addEventListener('hashchange',()=>{if(location.hash.startsWith('#emparejar='))location.reload();});
 
@@ -147,10 +176,11 @@ async function dia(d){
 // Un periodo que el TPV publica: un día, o un mes entero (o lo que va de él).
 function periodo(a,b){
   if(DIA.test(a||'')&&a===b)return a;
+  if(DIA.test(a||'')&&DIA.test(b||'')&&(new Date(b)-new Date(a))/864e5===6)return '7dias';
   const ultimo=a&&new Date(Date.UTC(+a.slice(0,4),+a.slice(5,7),0)).toISOString().slice(0,10);
   if(DIA.test(a||'')&&a.endsWith('-01')&&a.slice(0,7)===(b||'').slice(0,7)
      &&(b===ultimo||b>=new Date().toISOString().slice(0,10)))return a.slice(0,7);
-  throw fallo(400,'Desde fuera del bar se ve un día o un mes (Hoy, Este mes o Mes anterior).');
+  throw fallo(400,'Desde fuera del bar se ve un día o un mes (Hoy, Ayer, Últimos 7 días, Este mes o Mes anterior).');
 }
 async function api(u,init){
   const kind=u.pathname.split('/').pop(),q=u.searchParams,a=q.get('desde'),b=q.get('hasta');
@@ -164,7 +194,9 @@ async function api(u,init){
     const p=periodo(a,b);
     if(p===a)return (await dia(a))[kind];
     const m=await leer(`datos/meses/${p}.json`);
-    if(!m)throw fallo(404,'El TPV aún no ha publicado este mes.');
+    if(!m)throw fallo(404,'El TPV aún no ha publicado este periodo.');
+    if(p==='7dias'&&(m.ventas.desde!==a||m.ventas.hasta!==b))
+      throw fallo(404,`Lo último que publicó el TPV son los 7 días hasta el ${m.ventas.hasta.split('-').reverse().join('/')}. Se pondrá al día al encenderlo.`);
     return m[kind];
   }
   if(kind==='clientes'){
@@ -229,15 +261,25 @@ function portada(aviso){
   if(!box){box=document.createElement('div');box.id='remota-portada';document.body.append(box);}
   box.innerHTML=!aparato()
     ?`<div class="card" id="remota-sin-emparejar"><h1>Gestión del bar</h1><p>Este aparato no está emparejado.</p>
-      <p class="note">En el TPV: logo → Configuración → Emparejar. Escanea el QR con la cámara de este aparato.</p>
+      <p class="note">En el TPV: logo → Configuración → Emparejar. En un móvil, escanea el QR con la cámara. En un ordenador, escribe aquí el código:</p>
+      <form id="remota-codigo"><input aria-label="Código del TPV" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="20" placeholder="XXXX-XXXX-XXXX"> <button type="submit">Emparejar</button></form>
       ${aviso?`<p class="alert">${esc(aviso)}</p>`:''}</div>`
     :`<div class="card"><h1>Gestión del bar</h1>${aviso?`<p class="alert">${esc(aviso)}</p>`:''}
       <p>Entra con la cuenta de Microsoft 365 del bar.</p><p><button type="button" id="remota-entrar">Entrar con Microsoft</button></p>
       <p class="note"><button type="button" class="link" id="remota-olvidar">Olvidar este aparato</button></p></div>`;
+  const form=$('remota-codigo');
+  if(form)form.onsubmit=async e=>{
+    e.preventDefault();
+    const codigo=limpio(form.querySelector('input').value);
+    if(codigo.length!==12)return portada('El código tiene 12 letras y números, como K7PM-4XQD-9TRB.');
+    S.setItem('lc.codigo',codigo);
+    try{if(!token())return await entrar();await canjear();location.reload();}
+    catch(err){if(err instanceof Entrar)return entrar().catch(x=>portada(x.message));portada(err.message);}
+  };
   const go=$('remota-entrar');if(go)go.onclick=()=>entrar().catch(e=>portada(e.message));
   const off=$('remota-olvidar');
   if(off)off.onclick=async()=>{if(confirm('¿Olvidar este aparato? Para volver a entrar habrá que emparejarlo en el TPV.')){
-    await olvidar();portada();}};
+    S.removeItem('lc.token');await olvidar();portada();}};
 }
 
 // ---- Carta: cambiar precio, retirar, reactivar y dar de alta; los cambios muestran su estado ----
@@ -402,11 +444,14 @@ async function sello(){  // a qué hora publicó el TPV lo que se ve (en el móv
   try{const a=await leer('datos/actualizado.json');
     if(!a)throw fallo(425,'');
     S.removeItem('lc.esperas');
-    const t='Datos del TPV de las '+new Date(a.hora).toLocaleString('es-ES',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})+'.';
+    const hora=x=>new Date(x).toLocaleString('es-ES',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}),visto=L.getItem('lc.sello');
+    const viejo=visto&&new Date(a.hora)<new Date(visto);  // firmado, pero alguien ha vuelto a poner uno anterior
+    if(!viejo)L.setItem('lc.sello',a.hora);
+    const t='Datos del TPV de las '+hora(a.hora)+'.'+(viejo?` Son más antiguos que los que ya viste (${hora(visto)}): no te fíes de ellos.`:'');
     document.querySelector('.rail .foot').textContent=t;
     let p=$('remota-sello');
     if(!p){p=Object.assign(document.createElement('p'),{id:'remota-sello',className:'note'});$('alert').before(p);}
-    p.textContent=t;}
+    p.textContent=t;p.className=viejo?'alert':'note';}
   catch(e){  // recién emparejado: el TPV tarda hasta un minuto en firmar para este aparato; se vuelve a mirar solo
     const n=Number(S.getItem('lc.esperas')||0);
     if(e.status===425&&n<12){S.setItem('lc.esperas',n+1);setTimeout(()=>{if(vista!=='carta')location.reload();},(cfg.intervalo||15)*1000);}}
@@ -417,6 +462,7 @@ css.textContent=`#remota-portada{position:fixed;inset:0;background:var(--paper);
 #remota-portada .card{max-width:420px;background:#fff;border:1px solid var(--hair);border-radius:8px;padding:24px}
 #remota-portada button,#v-carta button{font:inherit;border:1px solid var(--wine);background:var(--wine);color:#fff;border-radius:6px;padding:8px 14px;cursor:pointer;min-height:40px}
 #remota-portada button.link{background:none;border:0;color:var(--soft);text-decoration:underline;padding:0;min-height:0}
+#remota-codigo{display:flex;flex-wrap:wrap;gap:8px}#remota-codigo input{font:700 18px ui-monospace,Consolas,monospace;padding:8px 10px;width:13em;max-width:100%;border:1px solid var(--hair);border-radius:6px;text-transform:uppercase}
 #v-carta button[data-accion="retirar"],#v-carta button.quitar{background:#fff;color:var(--wine)}
 #v-carta button.quitar{min-height:32px;padding:4px 10px;margin-left:6px}
 #v-carta input,#v-carta select{font:inherit;border:1px solid var(--hair);border-radius:6px;padding:6px 8px;max-width:100%}
@@ -439,6 +485,10 @@ const listo=(async()=>{
   try{
     await configurar();
     await emparejar();
+    if(!aparato()&&S.getItem('lc.codigo')){  // vuelve de Microsoft con el código ya escrito
+      await vuelta();
+      if(token())await canjear();
+    }
     if(!aparato()){history.replaceState(null,'',location.pathname);portada();return nunca();}
     await vuelta();
     if(!token()){portada();return nunca();}

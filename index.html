@@ -65,7 +65,7 @@ svg{display:block;width:100%;height:auto}
 
 .view[hidden]{display:none}
 .day select{font:inherit;border:1px solid var(--hair);background:#fff;border-radius:6px;padding:6px 10px;color:var(--ink)}
-.day a.btn,.day button.btn{font:inherit;border:1px solid var(--wine);background:var(--wine);color:#fff;border-radius:6px;padding:6px 12px;text-decoration:none;cursor:pointer}
+.day a.btn,.day button.btn,#hacienda .btn{font:inherit;border:1px solid var(--wine);background:var(--wine);color:#fff;border-radius:6px;padding:6px 12px;text-decoration:none;cursor:pointer}
 .figures{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-top:1px solid var(--rule);border-bottom:3px double var(--ink);margin-bottom:28px}
 .figures div{padding:12px 14px 14px;border-left:1px solid var(--hair)}.figures div:first-child{border-left:0;padding-left:0}
 .figures span{display:block;color:var(--soft);font-size:13px}.figures b{font:600 30px/1.15 var(--num);font-stretch:condensed;font-variant-numeric:tabular-nums}
@@ -97,6 +97,7 @@ svg{display:block;width:100%;height:auto}
   <div class="foot">Gestión desde fuera del bar.</div>
 </nav>
 <main>
+<section id="hacienda" class="hint303" hidden></section>
 <div id="v-inicio" class="view">
 <header>
   <div><h1 id="title">Jornada</h1><p class="sub" id="state"></p></div>
@@ -131,7 +132,7 @@ svg{display:block;width:100%;height:auto}
 <div id="v-informe" class="view" hidden>
 <header>
   <div><h1 id="rTitle"></h1><p class="sub" id="rSub"></p></div>
-  <div class="day" id="period"><select id="preset" aria-label="Periodo"><option value="hoy">Hoy</option><option value="semana">Esta semana</option><option value="mes" selected>Este mes</option><option value="mesant">Mes anterior</option><option value="trim">Este trimestre</option><option value="anio">Este año</option><option value="libre">Otras fechas</option></select>
+  <div class="day" id="period"><select id="preset" aria-label="Periodo"><option value="hoy">Hoy</option><option value="ayer">Ayer</option><option value="7dias">Últimos 7 días</option><option value="semana">Esta semana</option><option value="mes" selected>Este mes</option><option value="mesant">Mes anterior</option><option value="trim">Este trimestre</option><option value="anio">Este año</option><option value="libre">Otras fechas</option></select>
     <input type="date" id="desde" aria-label="Desde"><input type="date" id="hasta" aria-label="Hasta"><span id="extra"></span></div>
 </header>
 <div id="report" style="margin-top:22px"></div>
@@ -212,6 +213,7 @@ function columns(a,b){
       <rect x="${x+bw+2}" y="${H-P-h2}" width="${bw}" height="${h2}" fill="#762e3e"><title>${eur(v)}</title></rect>
       <text x="${x+bw}" y="${H-6}" font-size="11" text-anchor="middle" fill="#5d6a70">${MONTHS[i]}</text>`;}).join('')}</svg>`;
 }
+const cuadre=c=>c?`${c>0?'Sobran':'Faltan'} ${eur(Math.abs(c))}`:'Cuadra';
 const share=(v,max)=>`<div class="meter"><i style="width:${max?v/max*100:0}%"></i></div>`;
 async function load(day){
   const res=await fetch('/api/prototipo/gestion/resumen?fecha='+day);
@@ -223,7 +225,7 @@ async function load(day){
   $('state').textContent=!r.turnos.length?'Sin caja abierta este día.':open?`Jornada abierta. ${r.mesas_abiertas} de ${r.mesas_total} mesas ocupadas ahora.`:'Jornada cerrada.';
   const warn=[];
   if(r.sin_f2)warn.push(`Hay ${r.sin_f2} cobro(s) sin ticket F2. Revísalos en Gestión fiscal.`);
-  if(r.descuadre_centimos)warn.push(`La caja cerró con ${eur(r.descuadre_centimos)} de descuadre.`);
+  if(r.descuadre_centimos)warn.push(`Al cerrar la caja: ${cuadre(r.descuadre_centimos).toLowerCase()}.`);
   $('alert').hidden=!warn.length;$('alert').textContent=warn.join(' ');
   const pay=[['Efectivo',r.cobros.efectivo_centimos],...Object.entries(r.cobros.tarjeta).map(([k,v])=>[BANKS[k]||k,v])];
   $('z').innerHTML=`<div class="head"><img src="logo.png" alt="">Resumen de la jornada</div>
@@ -233,7 +235,7 @@ async function load(day){
     <div class="sep"></div>${pay.map(([k,v])=>`<dt>${esc(k)}</dt><dd>${eur(v)}</dd>`).join('')}
     <div class="sep"></div><dt>Devoluciones</dt><dd>${eur(r.devoluciones_centimos)}</dd><dt>Anulaciones</dt><dd>${eur(r.anulaciones_centimos)}</dd>
     <dt class="strong">Pendiente de cobro</dt><dd class="strong">${eur(r.pendiente_centimos)}</dd>
-    <dt class="strong">Descuadre de caja</dt><dd class="strong">${r.descuadre_centimos===null?'al cerrar':eur(r.descuadre_centimos)}</dd></dl>`;
+    <dt class="strong">Descuadre de caja</dt><dd class="strong">${r.descuadre_centimos===null?'al cerrar':cuadre(r.descuadre_centimos)}</dd></dl>`;
   $('lgA').textContent=longDay(r.fecha);$('lgB').textContent=longDay(r.comparada);
   $('hours').innerHTML=lines(r.por_hora.actual,r.por_hora.comparada);
   const topMax=Math.max(0,...r.mas_vendidos.map(p=>p.importe_centimos));
@@ -259,6 +261,8 @@ const fmtDay=d=>d.split('-').reverse().join('/');
 function rangeFor(p){
   const t=new Date(),y=t.getFullYear(),m=t.getMonth(),d=new Date(t);
   if(p==='hoy')return [iso(t),iso(t)];
+  if(p==='ayer'){d.setDate(t.getDate()-1);return [iso(d),iso(d)];}
+  if(p==='7dias'){d.setDate(t.getDate()-6);return [iso(d),iso(t)];}
   if(p==='semana'){d.setDate(t.getDate()-((t.getDay()+6)%7));return [iso(d),iso(t)];}
   if(p==='mes')return [iso(new Date(y,m,1,12)),iso(t)];
   if(p==='mesant')return [iso(new Date(y,m-1,1,12)),iso(new Date(y,m,0,12))];
@@ -310,8 +314,8 @@ async function report(){
         <section><h2>Libro de facturas emitidas</h2><p class="note">F2 ticket, F1 factura completa a empresa y F3 factura que sustituye tickets.</p><div class="scroll">
           ${table(['Fecha','Tipo','Número','Cliente','Base','Cuota','Total'],r.libro.map(d=>tr([fmtDay(d.fecha),esc(d.tipo),esc(d.numero)+(d.sustituido_por?`<br><small class="note">sustituido por ${esc(d.sustituido_por)}</small>`:''),
             d.cliente_nif?esc(d.cliente_nif+' · '+d.cliente)+(d.tipo==='Anulación'?'':` <button type="button" class="bajar" data-bajar="factura" data-numero="${esc(d.numero)}">PDF</button>`):'—',eur(d.base_centimos),eur(d.cuota_centimos),eur(d.total_centimos)])))}</div></section>
-        <section><h2>Cierres de caja</h2><p class="note">«Al abrir» compara el fondo con el que se abrió con lo que dejó el cierre anterior.</p><div class="scroll">${table(['Jornada','Al abrir','Fondo','Efectivo esperado','Contado','Diferencia','Retirado','Queda','Vales','Cajón sin cobro'],r.cierres.map(c=>tr([esc(longDay(c.fecha)),c.descuadre_apertura_centimos==null?'—':`<span class="${c.descuadre_apertura_centimos?'down':''}">${eur(c.descuadre_apertura_centimos)}</span>`+(c.motivo_apertura?`<br><small class="note">${esc(c.motivo_apertura)}</small>`:''),eur(c.fondo_centimos),c.esperado_centimos==null?'—':eur(c.esperado_centimos),c.contado_centimos==null?'—':eur(c.contado_centimos),
-            `<span class="${c.diferencia_centimos?'down':''}">${eur(c.diferencia_centimos||0)}</span>`+(c.motivo?`<br><small class="note">${esc(c.motivo)}</small>`:''),
+        <section><h2>Cierres de caja</h2><p class="note">«Al abrir» compara el fondo con el que se abrió con lo que dejó el cierre anterior.</p><div class="scroll">${table(['Jornada','Al abrir','Fondo','Efectivo esperado','Contado','Diferencia','Retirado','Queda','Vales','Cajón sin cobro'],r.cierres.map(c=>tr([esc(longDay(c.fecha)),c.descuadre_apertura_centimos==null?'—':`<span class="${c.descuadre_apertura_centimos?'down':''}">${cuadre(c.descuadre_apertura_centimos)}</span>`+(c.motivo_apertura?`<br><small class="note">${esc(c.motivo_apertura)}</small>`:''),eur(c.fondo_centimos),c.esperado_centimos==null?'—':eur(c.esperado_centimos),c.contado_centimos==null?'—':eur(c.contado_centimos),
+            `<span class="${c.diferencia_centimos?'down':''}">${cuadre(c.diferencia_centimos||0)}</span>`+(c.motivo?`<br><small class="note">${esc(c.motivo)}</small>`:''),
             c.retirado_centimos==null?'—':eur(c.retirado_centimos),c.queda_centimos==null?'—':eur(c.queda_centimos),c.vales_centimos?eur(c.vales_centimos):'—',c.cajon_manual||'—'])))}</div></section>`;
     }else{
       $('rTitle').textContent='Tickets y facturas';
@@ -387,6 +391,30 @@ $('preset').onchange=report;$('desde').onchange=$('hasta').onchange=()=>{$('pres
 document.addEventListener('change',e=>{if(e.target.id==='onlyBad'){window.__onlyBad=e.target.checked;}},true);
 addEventListener('hashchange',route);
 function shift(days){const d=new Date($('fecha').value+'T12:00:00');d.setDate(d.getDate()+days);load(iso(d));}
+// Envío a Hacienda: solo se ve si hay algo pendiente, rechazado o con avisos.
+async function tax(){
+  const box=$('hacienda');let d;
+  try{d=await getJSON('/api/prototipo/gestion/hacienda');}catch{box.hidden=true;return;}
+  box.hidden=!d.aviso&&!d.rechazados.length&&!d.perdidos.length&&!d.recuperar;if(box.hidden)return;
+  const open=box.querySelector('details')?.open?' open':'';
+  box.innerHTML=(d.aviso&&d.aviso.tipo!=='rechazado'?`<p><b>${esc(d.aviso.texto)}</b></p>`:'')+(d.recuperar?`<p>${esc(d.recuperar)}</p>`:'')+(d.rechazados.length?
+    '<p><b>Hacienda no ha aceptado bien esto.</b> Si los datos de la factura están bien, vuelve a enviarla. Si están mal, haz la devolución en la Caja y cóbrala de nuevo.</p><table>'+
+    d.rechazados.map(r=>`<tr><td>${esc(r.numero)}${r.anulacion?' (anulación)':''}</td><td>${{rechazado:'Rechazado',distinto:'Hacienda tiene otros datos con ese número: avisa antes de tocar nada'}[r.estado]||'Aceptado con errores'}</td>`+
+      `<td>${esc(r.descripcion||'')}${r.codigo?` (${r.codigo})`:''}</td><td>${r.anulacion||r.estado==='distinto'?'':r.reenviando?'Enviándose…':
+      `<button type="button" class="btn" data-reenviar="${esc(r.numero)}">Volver a enviar</button>`}</td></tr>`).join('')+'</table>':'')+(d.perdidos.length?
+    `<details${open}><summary><b>Tickets perdidos en una avería que Hacienda sí tiene: ${d.perdidos.length}</b></summary>
+    <p>Están declarados, pero no salen en las ventas ni en el Excel de este programa. Tenlos en cuenta en la contabilidad.</p><table>`+
+    d.perdidos.map(p=>`<tr><td>${esc(p.numero)}</td><td>${esc(p.fecha.split('-').reverse().join('/'))}</td>`+
+      `<td>${p.total_centimos===null?'—':eur(p.total_centimos)}</td><td>${p.estado==='Anulado'?'Anulado':''}</td></tr>`).join('')+'</table></details>':'')+'<p role="status"></p>';
+}
+$('hacienda').onclick=async e=>{
+  const b=e.target.closest('[data-reenviar]');if(!b)return;
+  b.disabled=true;
+  const r=await fetch('/api/prototipo/gestion/hacienda',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({accion:'reenviar',numero:b.dataset.reenviar})});
+  if(r.ok)await tax();else{$('hacienda').lastElementChild.textContent=(await r.json()).error;b.disabled=false;}
+};
+tax();setInterval(tax,60000);
 $('prev').onclick=()=>shift(-1);$('next').onclick=()=>shift(1);$('fecha').onchange=()=>load($('fecha').value);
 $('today').onclick=()=>load(iso(new Date()));
 remota.listo.then(()=>{load(new URLSearchParams(location.search).get('fecha')||iso(new Date()));route();});
