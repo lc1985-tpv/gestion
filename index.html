@@ -79,6 +79,17 @@ svg{display:block;width:100%;height:auto}
 @media (max-width:1050px){.sheet{grid-template-columns:1fr}.z{max-width:420px}.cols{grid-template-columns:1fr}}
 @media (max-width:640px){.app{grid-template-columns:1fr}.rail{flex-direction:row;overflow-x:auto;padding:8px;gap:4px}
   .rail .brand span,.rail .foot,.rail a.soon{display:none}.rail .brand{padding:0}.rail .brand img{width:auto;height:38px;padding:2px 6px}.rail a{white-space:nowrap}main{padding:16px}.day{margin-left:0}.z{max-width:none}}
+.link{font:inherit;border:0;background:none;padding:0;color:var(--wine);text-align:left;cursor:pointer;text-decoration:underline;text-decoration-color:var(--hair);text-underline-offset:3px}
+.link:hover{text-decoration-color:currentColor}
+h2 .link{font:400 13px/1 "Segoe UI",system-ui;margin-left:10px;color:var(--soft)}
+#ficha{border:0;border-radius:8px;padding:24px 26px;width:min(480px,calc(100vw - 24px));max-height:calc(100vh - 32px);overflow:auto;color:var(--ink);box-shadow:0 12px 48px #1f2a3040}
+#ficha a,#report td a{color:var(--wine)}
+#report section{overflow-x:auto}
+@media (max-width:640px){.day{flex-wrap:wrap}#tlist th:nth-child(4),#tlist td:nth-child(4){display:none}}
+#ficha::backdrop{background:#1f2a3066}
+#ficha table{margin:10px 0 16px}#ficha .acciones{display:flex;gap:10px;margin:18px 0 0}
+#ficha .acciones button,#ficha form button{font:inherit;border:1px solid var(--wine);background:#fff;color:var(--wine);border-radius:6px;padding:8px 14px;cursor:pointer}
+#ficha .acciones button.main,#ficha form button{background:var(--wine);color:#fff}
 #cllist th,#cllist td{text-align:left}
 .clform{display:grid;gap:10px}.clform label{display:grid;gap:4px}.clform input{font:inherit;border:1px solid var(--rule);border-radius:6px;padding:8px 10px}
 @media (prefers-reduced-motion:reduce){*{scroll-behavior:auto}}
@@ -135,8 +146,10 @@ svg{display:block;width:100%;height:auto}
   <div class="day" id="period"><select id="preset" aria-label="Periodo"><option value="hoy">Hoy</option><option value="ayer">Ayer</option><option value="7dias">Últimos 7 días</option><option value="semana">Esta semana</option><option value="mes" selected>Este mes</option><option value="mesant">Mes anterior</option><option value="trim">Este trimestre</option><option value="anio">Este año</option><option value="libre">Otras fechas</option></select>
     <input type="date" id="desde" aria-label="Desde"><input type="date" id="hasta" aria-label="Hasta"><span id="extra"></span></div>
 </header>
+<ul id="remota-facturas" class="remota-lista" hidden></ul>
 <div id="report" style="margin-top:22px"></div>
 </div>
+<dialog id="ficha" aria-labelledby="ficha-t"></dialog>
 <div id="v-clientes" class="view" hidden>
 <header><div><h1>Clientes</h1><p class="sub">Para hacerles la factura en la Caja sin volver a escribir sus datos.</p></div></header>
 <section style="margin-top:22px;max-width:620px">
@@ -214,6 +227,8 @@ function columns(a,b){
       <text x="${x+bw}" y="${H-6}" font-size="11" text-anchor="middle" fill="#5d6a70">${MONTHS[i]}</text>`;}).join('')}</svg>`;
 }
 const cuadre=c=>c?`${c>0?'Sobran':'Faltan'} ${eur(Math.abs(c))}`:'Cuadra';
+const mesa=m=>esc(/^\d+$/.test(m)?'M'+Number(m):/^V[1-9]$/.test(m)?'Rápida '+m[1]:m);
+const RECT={devuelto:'Devuelto',anulado:'Anulado',recuperado:'Recuperado'};
 const share=(v,max)=>`<div class="meter"><i style="width:${max?v/max*100:0}%"></i></div>`;
 async function load(day){
   const res=await fetch('/api/prototipo/gestion/resumen?fecha='+day);
@@ -272,9 +287,12 @@ function rangeFor(p){
 }
 function table(head,rows,foot=''){return `<table><thead><tr>${head.map((h,i)=>`<th${i?' class="n"':''}>${h}</th>`).join('')}</tr></thead><tbody>${rows.join('')||`<tr><td colspan="${head.length}" class="empty">Nada en este periodo.</td></tr>`}</tbody>${foot}</table>`;}
 const tr=cells=>`<tr>${cells.map((c,i)=>`<td${i?' class="n"':''}>${c}</td>`).join('')}</tr>`;
+const pdf=n=>` <button type="button" class="bajar" data-bajar="factura" data-numero="${esc(n)}">PDF</button>`;
 async function getJSON(path){const r=await fetch(path);const j=await r.json();if(!r.ok)throw Error(j.error||'No se pudo leer');return j;}
 let view='inicio';
+let consulta=0;  // la última pedida: una respuesta anterior que llega tarde no la pisa
 async function report(){
+  const mia=++consulta,pedir=async p=>{const r=await getJSON(p).catch(e=>{if(mia===consulta)throw e;});if(mia!==consulta)throw null;return r;};
   const [a,b]=rangeFor($('preset').value);$('desde').value=a;$('hasta').value=b;
   const qs=`?desde=${a}&hasta=${b}`,out=$('report');
   $('rSub').textContent=a===b?longDay(a):`Del ${fmtDay(a)} al ${fmtDay(b)}`;
@@ -282,7 +300,7 @@ async function report(){
   try{
     if(view==='ventas'){
       $('rTitle').textContent='Ventas';$('extra').innerHTML='';
-      const r=await getJSON('/api/prototipo/gestion/ventas'+qs),T=r.total;
+      const r=await pedir('/api/prototipo/gestion/ventas'+qs),T=r.total;
       const dayMax=Math.max(0,...r.dias.map(d=>d.ventas_centimos)),wMax=Math.max(0,...r.por_dia_semana);
       const famT=r.familias.reduce((s,f)=>s+f.importe_centimos,0),artMax=Math.max(0,...r.articulos.map(x=>x.importe_centimos));
       out.innerHTML=`<div class="figures"><div><span>Ventas</span><b>${eur(T.ventas_centimos)}</b></div><div><span>Tickets</span><b>${T.tickets}</b></div>
@@ -293,15 +311,15 @@ async function report(){
         <div class="cols"><section><h2>Cobros por medio</h2>${table(['Medio','Importe'],Object.entries(r.medios).map(([k,v])=>tr([k==='efectivo'?'Efectivo':BANKS[k]||esc(k),eur(v)])))}</section>
         <section><h2>Por tarifa</h2><p class="note">Normal, terraza (mesas T) y eventos (días de partido).</p>${table(['Tarifa','Importe'],r.tarifas.map(x=>tr([esc(x.tarifa),eur(x.importe_centimos)])))}</section></div>
         <section><h2>Por familia</h2>${table(['Familia','Peso','Importe'],r.familias.map(f=>tr([esc(nice(f.familia))+share(f.importe_centimos,r.familias[0]?.importe_centimos||0),Math.round(f.importe_centimos/famT*100)+' %',eur(f.importe_centimos)])))}</section>
-        <section><h2>Artículos</h2><p class="note"><input class="searchbox" id="artq" placeholder="Buscar artículo" aria-label="Buscar artículo"> ${r.articulos.length} artículos vendidos.</p>
+        <section><h2>Artículos</h2><p class="note"><input class="searchbox" id="artq" placeholder="Buscar artículo" aria-label="Buscar artículo"> ${r.articulos.length} artículos vendidos. Toca uno para verlo día a día.</p>
           <div class="scroll" id="arts"></div></section>`;
       const draw=()=>{const f=($('artq').value||'').toLowerCase();$('arts').innerHTML=table(['Artículo','Unidades','Importe'],
-        r.articulos.filter(x=>x.nombre.toLowerCase().includes(f)).map(x=>tr([label(x.nombre)+share(x.importe_centimos,artMax),x.unidades,eur(x.importe_centimos)])));};
+        r.articulos.filter(x=>x.nombre.toLowerCase().includes(f)).map(x=>tr([`<button type="button" class="link" data-articulo="${esc(x.producto)}">${label(x.nombre)}</button>`+share(x.importe_centimos,artMax),x.unidades,eur(x.importe_centimos)])));};
       $('artq').oninput=draw;draw();
     }else if(view==='contabilidad'){
       $('rTitle').textContent='Contabilidad';
       $('extra').innerHTML='<button type="button" class="btn" data-bajar="excel">Descargar Excel</button>';
-      const r=await getJSON('/api/prototipo/gestion/contabilidad'+qs);
+      const r=await pedir('/api/prototipo/gestion/contabilidad'+qs);
       const sum=k=>r.iva.reduce((s,v)=>s+v[k],0),foot=(cols)=>`<tfoot><tr><td>Total</td>${cols.map(c=>`<td class="n">${c}</td>`).join('')}</tr></tfoot>`;
       const per=(rows,key)=>rows.flatMap(x=>x.por_tipo.map((p,i)=>tr([i?'':esc(key(x)),RATE(p.tipo_puntos_base),eur(p.base_centimos),eur(p.cuota_centimos),eur(p.total_centimos)])));
       out.innerHTML=`<div class="figures"><div><span>Total facturado</span><b>${eur(sum('total_centimos'))}</b></div><div><span>Base imponible</span><b>${eur(sum('base_centimos'))}</b></div>
@@ -313,7 +331,7 @@ async function report(){
         <section><h2>Por mes</h2>${table(['Mes','Tipo','Base','Cuota','Total'],per(r.meses,x=>new Date(x.mes+'-15').toLocaleDateString('es-ES',{month:'long',year:'numeric'})))}</section>
         <section><h2>Libro de facturas emitidas</h2><p class="note">F2 ticket, F1 factura completa a empresa y F3 factura que sustituye tickets.</p><div class="scroll">
           ${table(['Fecha','Tipo','Número','Cliente','Base','Cuota','Total'],r.libro.map(d=>tr([fmtDay(d.fecha),esc(d.tipo),esc(d.numero)+(d.sustituido_por?`<br><small class="note">sustituido por ${esc(d.sustituido_por)}</small>`:''),
-            d.cliente_nif?esc(d.cliente_nif+' · '+d.cliente)+(d.tipo==='Anulación'?'':` <button type="button" class="bajar" data-bajar="factura" data-numero="${esc(d.numero)}">PDF</button>`):'—',eur(d.base_centimos),eur(d.cuota_centimos),eur(d.total_centimos)])))}</div></section>
+            d.cliente_nif?esc(d.cliente_nif+' · '+d.cliente)+(d.tipo==='Anulación'?'':pdf(d.numero)):'—',eur(d.base_centimos),eur(d.cuota_centimos),eur(d.total_centimos)])))}</div></section>
         <section><h2>Cierres de caja</h2><p class="note">«Al abrir» compara el fondo con el que se abrió con lo que dejó el cierre anterior.</p><div class="scroll">${table(['Jornada','Al abrir','Fondo','Efectivo esperado','Contado','Diferencia','Retirado','Queda','Vales','Cajón sin cobro'],r.cierres.map(c=>tr([esc(longDay(c.fecha)),c.descuadre_apertura_centimos==null?'—':`<span class="${c.descuadre_apertura_centimos?'down':''}">${cuadre(c.descuadre_apertura_centimos)}</span>`+(c.motivo_apertura?`<br><small class="note">${esc(c.motivo_apertura)}</small>`:''),eur(c.fondo_centimos),c.esperado_centimos==null?'—':eur(c.esperado_centimos),c.contado_centimos==null?'—':eur(c.contado_centimos),
             `<span class="${c.diferencia_centimos?'down':''}">${cuadre(c.diferencia_centimos||0)}</span>`+(c.motivo?`<br><small class="note">${esc(c.motivo)}</small>`:''),
             c.retirado_centimos==null?'—':eur(c.retirado_centimos),c.queda_centimos==null?'—':eur(c.queda_centimos),c.vales_centimos?eur(c.vales_centimos):'—',c.cajon_manual||'—'])))}</div></section>`;
@@ -321,19 +339,21 @@ async function report(){
       $('rTitle').textContent='Tickets y facturas';
       $('extra').innerHTML='<label style="display:flex;gap:6px;align-items:center;font-size:14px"><input type="checkbox" id="onlyBad">Solo incidencias</label>';
       $('onlyBad').onchange=report;
-      const r=await getJSON('/api/prototipo/gestion/tickets'+qs+(window.__onlyBad?'&incidencias=1':''));
+      const r=await pedir('/api/prototipo/gestion/tickets'+qs+(window.__onlyBad?'&incidencias=1':''));
       const st={emitido:['ok','Emitido'],pendiente:['bad','Sin ticket'],abierta:['open','Mesa abierta'],'a deber':['open','A deber']};
-      out.innerHTML=`<p class="note"><input class="searchbox" id="tq" placeholder="Buscar número o mesa" aria-label="Buscar ticket"> ${r.tickets.length} cuentas.
-        La factura a empresa se hace en la Caja: logo, «Tickets», tocar el ticket y «Facturar».</p><div id="tlist"></div>`;
+      out.innerHTML=`<section><h2>Cuentas</h2><p class="note"><input class="searchbox" id="tq" placeholder="Buscar número o mesa" aria-label="Buscar ticket"> ${r.tickets.length} cuentas.
+        Toca un número para ver qué se pidió o hacer la factura.</p><div id="tlist"></div></section>`;
       const draw=()=>{const f=($('tq').value||'').toLowerCase();$('tlist').innerHTML=table(['Cobrado','Mesa','Número','Medios','Total','Estado'],
         r.tickets.filter(t=>!f||(t.numero||'').toLowerCase().includes(f)||t.mesa.toLowerCase()===f).map(t=>tr([
           t.cobrado_en?new Date(t.cobrado_en).toLocaleString('es-ES',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):fmtDay(t.jornada),
-          esc(/^\d+$/.test(t.mesa)?'M'+Number(t.mesa):/^V[1-9]$/.test(t.mesa)?'Rápida '+t.mesa[1]:t.mesa),(t.numero?esc(t.numero)+` <small class="note">${esc(t.tipo)}</small>`:'—')+(t.sustituido_por?`<br><small class="note">en ${esc(t.sustituido_por)}</small>`:''),
-          t.medios.map(m=>m==='efectivo'?'Efectivo':BANKS[m]||esc(m)).join(', ')||'—',eur(t.total_centimos),`<span class="state ${(st[t.estado]||['open'])[0]}">${(st[t.estado]||[,esc(t.estado)])[1]}</span>`])));};
+          mesa(t.mesa),`<button type="button" class="link" data-ticket="${t.cuenta}" data-jornada="${t.jornada}">${esc(t.numero||'Ver cuenta')}</button>`+(t.numero?` <small class="note">${esc(t.tipo)}</small>`:'')+(t.sustituido_por?`<br><small class="note">en ${esc(t.sustituido_por)}</small>`:''),
+          t.medios.map(m=>m==='efectivo'?'Efectivo':BANKS[m]||esc(m)).join(', ')||'—',eur(t.total_centimos),`<span class="state ${t.rectificado?'open':(st[t.estado]||['open'])[0]}">${t.rectificado?RECT[t.rectificado]:(st[t.estado]||[,esc(t.estado)])[1]}</span>`])));};
       $('onlyBad').checked=!!window.__onlyBad;
       $('tq').oninput=draw;draw();
     }
-  }catch(e){out.innerHTML=`<p class="alert">${esc(e.message)}</p>`;}
+    for(const h of out.querySelectorAll('section>h2'))if(h.parentNode.querySelector('table'))
+      h.insertAdjacentHTML('beforeend',' <button type="button" class="link" data-lista>Descargar</button>');
+  }catch(e){if(e)out.innerHTML=`<p class="alert">${esc(e.message)}</p>`;}
 }
 async function clients(){
   const f=$('clform'),out=$('clout'),api='/api/prototipo/gestion/clientes',KEYS=['nif','nombre','domicilio','correo'];
@@ -377,6 +397,77 @@ async function printer(){
     try{await send(api,body());await send(api+'/probar',{});
         out.textContent='Enviada. Si ha salido un papel que dice «Prueba de impresora», ya funciona.';}
     catch(err){out.textContent=err.message;}};
+}
+// ---- Ficha: un ticket por dentro (y su factura) o un artículo día a día ----
+const hora=t=>new Date(t).toLocaleString('es-ES',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'});
+const medio=m=>m==='efectivo'?'Efectivo':BANKS[m]||esc(m);
+function ficha(titulo,cuerpo){
+  const d=$('ficha');
+  d.innerHTML=`<h2 id="ficha-t">${titulo}</h2>${cuerpo}<p class="acciones"><button type="button" data-cerrar>Cerrar</button></p>`;
+  if(!d.open)d.showModal();
+  return d;
+}
+async function verTicket(cuenta,jornada){
+  let t;try{t=await getJSON(`/api/prototipo/gestion/ticket?jornada=${jornada}&cuenta=${cuenta}`);}catch(e){ficha('Ticket',`<p>${esc(e.message)}</p>`);return;}
+  const x=t.detalle,c=x.cliente;
+  const d=ficha(esc(t.numero||'Cuenta sin ticket'),`<p class="note">${mesa(t.mesa)} · ${t.cobrado_en?hora(t.cobrado_en):fmtDay(t.jornada)}${t.rectificado?` · <b>${RECT[t.rectificado]}</b>`:''}</p>
+    ${table(['Artículo','Unidades','Importe'],x.lineas.map(l=>tr([label(l.nombre),l.unidades,eur(l.importe_centimos)])),`<tfoot><tr><td>Total</td><td></td><td class="n">${eur(t.total_centimos)}</td></tr></tfoot>`)}
+    ${x.iva.map(v=>`<p class="note">IVA ${RATE(v.tipo_puntos_base)}: base ${eur(v.base_centimos)}, cuota ${eur(v.cuota_centimos)}</p>`).join('')}
+    ${x.cobros.length?`<p>Cobrado: ${x.cobros.map(p=>`${medio(p.medio)} ${eur(p.importe_centimos)}`).join(', ')}</p>`:''}
+    ${c?`<p>Factura a ${esc(c.nombre)}, ${esc(c.nif)}${pdf(t.numero)}</p>`:''}
+    ${t.sustituido_por?`<p>Va en la factura ${esc(t.sustituido_por)}${pdf(t.sustituido_por)}</p>`:''}`);
+  if(!x.facturable)return;
+  const b=Object.assign(document.createElement('button'),{type:'button',className:'main',textContent:'Hacer factura'});
+  d.querySelector('.acciones').prepend(b);b.onclick=()=>{b.remove();facturar(t);};
+}
+async function facturar(t){
+  const K=['nif','nombre','domicilio','correo'],f=document.createElement('form');f.className='clform';f.noValidate=true;
+  f.innerHTML=`<label>NIF <input id="fa-nif" list="fa-clientes" maxlength="12" autocomplete="off"></label><datalist id="fa-clientes"></datalist>
+    <label>Nombre o razón social <input id="fa-nombre" maxlength="120" autocomplete="off"></label>
+    <label>Domicilio fiscal <input id="fa-domicilio" maxlength="200" autocomplete="off"></label>
+    <label>Correo, solo si acepta recibir la factura por correo <input id="fa-correo" type="email" maxlength="120" autocomplete="off"></label>
+    <p><button type="submit">Hacer la factura</button></p><p role="status"></p>`;
+  $('ficha').querySelector('.acciones').before(f);
+  const out=f.lastElementChild,boton=f.querySelector('button');let lista=[];
+  const NIF=v=>v.toUpperCase().replace(/[- ]/g,'');
+  $('fa-nif').onchange=()=>{const c=lista.find(x=>x.nif===NIF($('fa-nif').value));if(c)for(const k of K)$('fa-'+k).value=c[k]||'';};
+  f.onsubmit=async e=>{e.preventDefault();boton.disabled=true;out.textContent='';
+    try{
+      const r=await fetch('/api/prototipo/gestion/factura',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({ticket:t.numero,...Object.fromEntries(K.map(k=>[k,$('fa-'+k).value]))})}),j=await r.json();
+      if(!r.ok)throw Error(j.error||'No se pudo hacer la factura.');
+      if(j.aviso)out.textContent=j.aviso;
+      else{f.innerHTML=`<p role="status">Factura hecha: ${esc(j.numero)}${pdf(j.numero)}</p>`;report();}
+    }catch(err){out.textContent=err.message;}
+    finally{boton.disabled=false;}
+  };
+  $('fa-nif').focus();
+  try{lista=(await getJSON('/api/prototipo/gestion/clientes')).clientes;
+    $('fa-clientes').innerHTML=lista.map(c=>`<option value="${esc(c.nif)}">${esc(c.nombre)}</option>`).join('');$('fa-nif').onchange();}catch{}  // sin la lista se escribe a mano
+}
+async function verArticulo(b){
+  let r;try{r=await getJSON(`/api/prototipo/gestion/articulo?desde=${$('desde').value}&hasta=${$('hasta').value}&producto=${encodeURIComponent(b.dataset.articulo)}`);}
+  catch(e){ficha(esc(b.textContent),`<p>${esc(e.message)}</p>`);return;}
+  const max=Math.max(0,...r.dias.map(x=>x.importe_centimos)),sum=k=>r.dias.reduce((s,x)=>s+x[k],0);
+  ficha(esc(b.textContent),table(['Día','Unidades','Importe'],r.dias.map(x=>tr([esc(longDay(x.fecha))+share(x.importe_centimos,max),x.unidades,eur(x.importe_centimos)])),
+    `<tfoot><tr><td>Total</td><td class="n">${sum('unidades')}</td><td class="n">${eur(sum('importe_centimos'))}</td></tr></tfoot>`));
+}
+$('ficha').onclick=e=>{if(e.target===$('ficha')||e.target.closest('[data-cerrar]'))$('ficha').close();};
+$('report').onclick=e=>{const b=e.target.closest('button');if(!b)return;
+  if(b.dataset.ticket)verTicket(b.dataset.ticket,b.dataset.jornada);
+  else if(b.dataset.articulo)verArticulo(b);
+  else if('lista' in b.dataset)descargar(b.closest('section'));};
+// Descargar lo que se ve en una lista: se abre en Excel con los importes como números.
+function descargar(sec){
+  const celda=c=>{const x=c.cloneNode(true);x.querySelectorAll('a,[data-bajar]').forEach(n=>n.remove());x.querySelectorAll('br,.tag').forEach(n=>n.before(' '));
+    let v=x.textContent.replace(/\s+/g,' ').trim();
+    if(/^[-−]?[\d.]+,\d\d €$/.test(v))v=v.replace('−','-').replace(/[. €]/g,'');
+    else if(/^[=+\-@]/.test(v))v="'"+v;  // un nombre que empieza así es texto, no una fórmula
+    return /[;"]/.test(v)?`"${v.replace(/"/g,'""')}"`:v;};
+  const texto='\ufeff'+[...sec.querySelectorAll('table tr')].map(f=>[...f.cells].map(celda).join(';')+'\r\n').join('');
+  const url=URL.createObjectURL(new Blob([texto],{type:'text/csv'}));
+  const a=Object.assign(document.createElement('a'),{href:url,download:`${sec.querySelector('h2').firstChild.textContent} ${$('desde').value} a ${$('hasta').value}.csv`});
+  document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);
 }
 function route(){
   view=(location.hash||'#inicio').slice(1);if(!['inicio','ventas','contabilidad','tickets','clientes','impresora','carta'].includes(view))view='inicio';

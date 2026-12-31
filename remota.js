@@ -173,32 +173,83 @@ async function dia(d){
   if(!x)throw fallo(404,'El TPV no ha publicado esta jornada (quizá no se abrió caja ese día).');
   return x;
 }
-// Un periodo que el TPV publica: un día, o un mes entero (o lo que va de él).
+// Cualquier rango: el TPV publica cada día y cada mes con su detalle, y aquí se suma igual que gestion_informes_demo.py.
+async function meses(a,b){
+  if(!DIA.test(a||'')||!DIA.test(b||'')||a>b)throw fallo(400,'Elige una fecha de inicio anterior a la final.');
+  const cuales=[];
+  for(let y=+a.slice(0,4),m=+a.slice(5,7);;m===12?(y++,m=1):m++){
+    const k=`${y}-${String(m).padStart(2,'0')}`;if(k>b.slice(0,7))break;cuales.push(k);
+    if(cuales.length>24)throw fallo(400,'Elige como mucho dos años.');
+  }
+  const got=(await Promise.all(cuales.map(m=>leer(`datos/meses/${m}.json`)))).filter(Boolean);
+  if(!got.length)throw fallo(404,'El TPV no ha publicado nada en esas fechas.');
+  if(got.some(m=>!m.dias))throw fallo(409,'El TPV necesita la versión 2026-12-31.48 o posterior para ver esto.');
+  return got;
+}
+const jornadas=(ms,a,b)=>ms.flatMap(m=>Object.entries(m.dias)).filter(([d])=>a<=d&&d<=b).sort(([x],[y])=>x<y?-1:1);
+function juntar(listas,clave,campos,orden){
+  const by=new Map();
+  for(const x of listas.flat()){const y=by.get(x[clave]);
+    if(!y)by.set(x[clave],{...x});else for(const c of campos)y[c]+=x[c];}
+  return [...by.values()].sort(orden||((x,y)=>y.importe_centimos-x.importe_centimos));
+}
+function sumarVentas(a,b,ms){
+  const vs=jornadas(ms,a,b).map(([,v])=>v),dias=vs.flatMap(v=>v.dias),sum=k=>dias.reduce((s,d)=>s+d[k],0);
+  const fila=k=>vs.reduce((s,v)=>v[k].map((x,i)=>x+(s[i]||0)),k==='por_hora'?Array(24).fill(0):Array(7).fill(0)),medios={};
+  for(const v of vs)for(const [m,c] of Object.entries(v.medios))medios[m]=(medios[m]||0)+c;
+  const total=sum('ventas_centimos'),n=sum('tickets');
+  return {desde:a,hasta:b,total:{ventas_centimos:total,tickets:n,ticket_medio_centimos:n?Math.floor(total/n):0,jornadas:dias.length},
+    dias,por_hora:fila('por_hora'),por_dia_semana:fila('por_dia_semana'),medios,
+    tarifas:juntar(vs.map(v=>v.tarifas),'tarifa',['importe_centimos']),
+    familias:juntar(vs.map(v=>v.familias),'familia',['importe_centimos']),
+    articulos:juntar(vs.map(v=>v.articulos),'producto',['unidades','importe_centimos'])};
+}
+function sumarContabilidad(a,b,ms){
+  const en=x=>a<=x.fecha&&x.fecha<=b,libro=ms.flatMap(m=>m.contabilidad.libro).filter(en),K=['base_centimos','cuota_centimos','total_centimos'];
+  const partes=libro.filter(d=>!d.sustituido_por).flatMap(d=>d.desglose.map(p=>({...p,mes:d.fecha.slice(0,7),
+    trimestre:`${d.fecha.slice(0,4)}-T${Math.ceil(+d.fecha.slice(5,7)/3)}`})));  // lo sustituido ya va dentro de su F3
+  const tipos=ps=>juntar(ps.map(p=>[{tipo_puntos_base:p.tipo_puntos_base,...Object.fromEntries(K.map(k=>[k,p[k]]))}]),'tipo_puntos_base',K,(x,y)=>x.tipo_puntos_base-y.tipo_puntos_base);
+  const por=clave=>[...new Set(partes.map(p=>p[clave]))].sort().map(v=>{const t=tipos(partes.filter(p=>p[clave]===v));
+    return {[clave]:v,...Object.fromEntries(K.map(k=>[k,t.reduce((s,x)=>s+x[k],0)])),por_tipo:t};});
+  return {desde:a,hasta:b,libro,iva:tipos(partes),meses:por('mes'),trimestres:por('trimestre'),cierres:ms.flatMap(m=>m.contabilidad.cierres).filter(en)};
+}
+async function sumarTickets(a,b){
+  const ds=jornadas(await meses(a,b),a,b).map(([d])=>d);
+  if(ds.length>31)throw fallo(400,'Los tickets se ven como mucho de un mes en un mes.');
+  const orden=t=>[t.cobrado_en||'',t.cuenta],todos=(await Promise.all(ds.map(dia))).flatMap(x=>x.tickets.tickets);
+  return {desde:a,hasta:b,tickets:todos.sort((x,y)=>{const [p,q]=[orden(x),orden(y)];return p[0]===q[0]?q[1]-p[1]:p[0]<q[0]?1:-1;})};
+}
+// Un periodo del que el TPV deja hecho el Excel: un día, 7 días, o un mes entero (o lo que va de él).
 function periodo(a,b){
   if(DIA.test(a||'')&&a===b)return a;
   if(DIA.test(a||'')&&DIA.test(b||'')&&(new Date(b)-new Date(a))/864e5===6)return '7dias';
   const ultimo=a&&new Date(Date.UTC(+a.slice(0,4),+a.slice(5,7),0)).toISOString().slice(0,10);
   if(DIA.test(a||'')&&a.endsWith('-01')&&a.slice(0,7)===(b||'').slice(0,7)
      &&(b===ultimo||b>=new Date().toISOString().slice(0,10)))return a.slice(0,7);
-  throw fallo(400,'Desde fuera del bar se ve un día o un mes (Hoy, Ayer, Últimos 7 días, Este mes o Mes anterior).');
+  throw fallo(400,'El Excel está hecho para un día, los últimos 7 días o un mes entero. Para otras fechas usa «Descargar» en cada lista.');
 }
 async function api(u,init){
   const kind=u.pathname.split('/').pop(),q=u.searchParams,a=q.get('desde'),b=q.get('hasta');
   if(kind==='resumen')return (await dia(q.get('fecha'))).resumen;
   if(kind==='tickets'){
-    if(a!==b)throw fallo(400,'Desde fuera del bar los tickets se ven día a día. Elige «Hoy» u otra fecha.');
-    const t=(await dia(a)).tickets;
+    const t=a===b?(await dia(a)).tickets:await sumarTickets(a,b);
     return q.get('incidencias')?{...t,tickets:t.tickets.filter(x=>x.estado==='pendiente')}:t;
   }
   if(kind==='ventas'||kind==='contabilidad'){
-    const p=periodo(a,b);
-    if(p===a)return (await dia(a))[kind];
-    const m=await leer(`datos/meses/${p}.json`);
-    if(!m)throw fallo(404,'El TPV aún no ha publicado este periodo.');
-    if(p==='7dias'&&(m.ventas.desde!==a||m.ventas.hasta!==b))
-      throw fallo(404,`Lo último que publicó el TPV son los 7 días hasta el ${m.ventas.hasta.split('-').reverse().join('/')}. Se pondrá al día al encenderlo.`);
-    return m[kind];
+    if(a===b)return (await dia(a))[kind];
+    return (kind==='ventas'?sumarVentas:sumarContabilidad)(a,b,await meses(a,b));
   }
+  if(kind==='ticket'){
+    const t=(await dia(q.get('jornada'))).tickets.tickets.find(x=>x.cuenta===Number(q.get('cuenta')));
+    if(!t||!t.detalle)throw fallo(404,'El TPV aún no ha publicado este ticket.');
+    return t;
+  }
+  if(kind==='articulo'){
+    const producto=q.get('producto'),dias=jornadas(await meses(a,b),a,b).flatMap(([fecha,v])=>v.articulos.filter(x=>x.producto===producto)
+      .map(x=>({fecha,unidades:x.unidades,importe_centimos:x.importe_centimos})));
+    return {desde:a,hasta:b,producto,dias};
+  }
+  if(kind==='factura'&&init&&init.method==='POST')return pedirFactura(JSON.parse(init.body));
   if(kind==='clientes'){
     if(init&&init.method==='POST')return cambiarCliente(JSON.parse(init.body));
     const c=await leer('datos/clientes.json');
@@ -225,14 +276,23 @@ function nifValido(n){  // como f00/record.py: para avisar al momento y no un mi
   const s=[...n.slice(1,8)].reduce((t,d,i)=>t+(i%2?+d:Math.floor(2*d/10)+2*d%10),0),k=(10-s%10)%10;
   return ('PQRSNW'.includes(n[0])?C[k]:'ABEH'.includes(n[0])?String(k):k+C[k]).includes(n[8]);
 }
+function revisarCliente(b,nif){
+  if(!nifValido(nif))throw fallo(422,'El NIF no es válido. Revisa números y letra.');
+  if(!b.nombre.trim()||b.domicilio.trim().length<5)throw fallo(422,'Escribe el nombre o razón social y el domicilio del cliente.');
+  if(b.correo.trim()&&!/^[^\s@,;]+@[^\s@,;]+\.[a-z]{2,24}$/i.test(b.correo.trim()))
+    throw fallo(422,'El correo no es válido. Escribe uno solo, como nombre@empresa.es.');
+}
+async function pedirFactura(b){  // la hace el TPV, con su número y su hora
+  const nif=b.nif.toUpperCase().replace(/[- ]/g,'');
+  revisarCliente(b,nif);
+  if(enviados().some(x=>!x.estado&&x.factura===b.ticket))throw fallo(409,'Ya la has enviado. El TPV la hará en cuanto esté encendido.');
+  await mandar([{tipo:'factura',...b,nif}],0,{factura:b.ticket,texto:`Factura del ticket ${b.ticket} a ${b.nombre.trim()}`});
+  estados().catch(e=>{if(e instanceof Entrar)portada();});
+  return {aviso:'Enviado al TPV. La hace en un minuto si está encendido; si no, al encenderse. El número saldrá encima de la lista de tickets.'};
+}
 async function cambiarCliente(b){
   const nif=b.nif.toUpperCase().replace(/[- ]/g,''),borrar=b.accion==='borrar';
-  if(!borrar){
-    if(!nifValido(nif))throw fallo(422,'El NIF no es válido. Revisa números y letra.');
-    if(!b.nombre.trim()||b.domicilio.trim().length<5)throw fallo(422,'Escribe el nombre o razón social y el domicilio del cliente.');
-    if(b.correo.trim()&&!/^[^\s@,;]+@[^\s@,;]+\.[a-z]{2,24}$/i.test(b.correo.trim()))
-      throw fallo(422,'El correo no es válido. Escribe uno solo, como nombre@empresa.es.');
-  }
+  if(!borrar)revisarCliente(b,nif);
   await mandar([{tipo:'cliente',...b,nif}],0,{cliente:true,texto:borrar?`Borrar ${nif}`:b.nombre.trim()});
   estados().catch(e=>{if(e instanceof Entrar)portada();});
   return {aviso:'Enviado al TPV. Lo guarda en un minuto si está encendido; si no, al encenderse.'};
@@ -244,6 +304,8 @@ async function bajar(b){
   const excel=b.dataset.bajar==='excel',cual=excel?periodo($('desde').value,$('hasta').value):b.dataset.numero;
   const x=await leer(excel?`datos/excel/${cual}.json`:`datos/facturas/${cual}.json`);
   if(!x)throw fallo(404,excel?'El TPV aún no ha publicado el Excel de este periodo.':'El TPV aún no ha publicado esta factura.');
+  if(cual==='7dias'&&(x.desde!==$('desde').value||x.hasta!==$('hasta').value))
+    throw fallo(404,`El último Excel de 7 días llega hasta el ${x.hasta.split('-').reverse().join('/')}. Se pondrá al día al encender el TPV.`);
   const url=URL.createObjectURL(new Blob([Uint8Array.from(atob(excel?x.xlsx:x.pdf),c=>c.charCodeAt(0))],{type:TIPOS[b.dataset.bajar]}));
   const a=Object.assign(document.createElement('a'),{href:url,download:excel?`lc1985-contabilidad-${cual}.xlsx`:`Factura ${cual}.pdf`});
   document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);
@@ -319,7 +381,7 @@ function guardarEnviados(items){  // mezcla con lo guardado: otra pestaña o un 
   L.setItem('lc.enviados',JSON.stringify([...byId.values()].sort((a,b)=>b.creado.localeCompare(a.creado)).slice(0,30)));
 }
 async function enviar(cambios,texto){
-  if(enviados().some(x=>!x.estado&&!x.cliente))
+  if(enviados().some(x=>!x.estado&&lista(x)==='carta'))
     throw fallo(409,'Espera a que el TPV conteste el cambio anterior (abajo sale como «Enviado»). Si el TPV está apagado, lo hará al encenderse.');
   await mandar(cambios,carta.revision_catalogo,{texto});
 }
@@ -331,17 +393,19 @@ async function mandar(cambios,revision,datos){
   await graph('PUT',`cambios/${id}.json`,JSON.stringify(body));
   guardarEnviados([{id,...datos,creado:body.creado}]);
 }
+const lista=x=>x.factura?'tickets':x.cliente?'clientes':'carta';  // en qué pantalla se ve cada envío
+const LISTAS={carta:'remota-cambios',clientes:'remota-clientes',tickets:'remota-facturas'};
 const fila=x=>{
   if(!x.estado)return `<li class="enviado"><span class="state open">Enviado</span> ${esc(x.texto)} <small class="note">esperando al TPV</small></li>`;
   const hora=x.hora?new Date(x.hora).toLocaleString('es-ES',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'';
-  return x.estado==='aplicado'?`<li class="aplicado"><span class="state ok">Aplicado</span> ${esc(x.texto)} <small class="note">${esc(hora)}</small></li>`
+  return x.estado==='aplicado'?`<li class="aplicado"><span class="state ok">Aplicado</span> ${esc(x.texto)} <small class="note">${esc([x.motivo,hora].filter(Boolean).join(' · '))}</small></li>`
     :`<li class="rechazado"><span class="state bad">Rechazado</span> ${esc(x.texto)} <small class="note">${esc(x.motivo||'')}</small></li>`;
 };
 async function estados(){
   clearTimeout(espera);
-  const deClientes=vista==='clientes',list=$(deClientes?'remota-clientes':'remota-cambios');if(!list)return;
-  const items=enviados().filter(x=>!!x.cliente===deClientes);let pendiente=false,revision=0,aplicado=false;
-  const pintar=()=>{list.innerHTML=items.filter((x,i)=>!deClientes||i<5||!x.estado).map(fila).join('')||(deClientes?'':'<li class="note">Aún no has enviado cambios desde este aparato.</li>');};
+  const v=vista,list=$(LISTAS[v]);if(!list)return;
+  const items=enviados().filter(x=>lista(x)===v);let pendiente=false,revision=0,aplicado=false;
+  const pintar=()=>{list.innerHTML=items.filter((x,i)=>v==='carta'||i<5||!x.estado).map(fila).join('')||(v!=='carta'?'':'<li class="note">Aún no has enviado cambios desde este aparato.</li>');};
   pintar();
   await Promise.all(items.filter(x=>!x.estado).map(async x=>{  // lo ya contestado no se vuelve a pedir
     let e=null;try{e=await leer(`estado/${x.id}.json`);}catch(err){if(err instanceof Entrar)throw err;}
@@ -351,14 +415,16 @@ async function estados(){
   }));
   guardarEnviados(items);
   pintar();
-  if(deClientes&&aplicado){await window.recargarClientes();if(!pendiente)$('clout').textContent='';}
-  if(!deClientes&&revision>carta.revision_catalogo){  // recarga solo cuando la carta publicada ya es la nueva
+  if(vista!==v)return;
+  if(v==='tickets'&&aplicado)window.report();
+  if(v==='clientes'&&aplicado){await window.recargarClientes();if(!pendiente)$('clout').textContent='';}
+  if(v==='carta'&&revision>carta.revision_catalogo){  // recarga solo cuando la carta publicada ya es la nueva
     const nueva=await leer('datos/carta.json').catch(()=>null);
     if(nueva&&nueva.revision_catalogo>=revision&&vista==='carta')return mostrarCarta(nueva);
     pendiente=true;
   }
-  if(pendiente&&vista===(deClientes?'clientes':'carta'))espera=setTimeout(()=>estados().catch(e=>{
-    if(e instanceof Entrar)portada();else $(deClientes?'clout':'carta-aviso').textContent=e.message;}),(cfg.intervalo||30)*1000);
+  if(pendiente&&vista===v)espera=setTimeout(()=>estados().catch(e=>{
+    if(e instanceof Entrar)portada();else{const aviso=$(v==='clientes'?'clout':'carta-aviso');if(aviso)aviso.textContent=e.message;}}),(cfg.intervalo||30)*1000);
 }
 async function mostrarCarta(ya){
   const box=$('v-carta');
@@ -438,7 +504,8 @@ async function mostrarCarta(ya){
 function vistaRemota(v){
   vista=v;$('v-carta').hidden=v!=='carta';
   if(v==='carta'){$('v-informe').hidden=true;mostrarCarta();}else clearTimeout(espera);
-  if(v==='clientes')estados().catch(e=>{if(e instanceof Entrar)portada();});
+  $('remota-facturas').hidden=v!=='tickets';
+  if(v==='clientes'||v==='tickets')estados().catch(e=>{if(e instanceof Entrar)portada();});
 }
 async function sello(){  // a qué hora publicó el TPV lo que se ve (en el móvil el pie del menú no se ve)
   try{const a=await leer('datos/actualizado.json');
@@ -471,7 +538,7 @@ css.textContent=`#remota-portada{position:fixed;inset:0;background:var(--paper);
 #remota-sello{margin:6px 0 0}
 .remota-alta label.check{display:flex;align-items:center;gap:6px}.remota-alta p{flex-basis:100%;margin:0}
 .remota-lista{list-style:none;padding:0;margin:0;display:grid;gap:6px}
-#remota-clientes{margin-top:12px}
+#remota-clientes,#remota-facturas:not([hidden]){margin-top:12px}
 #v-clientes button{font:inherit;border:1px solid var(--wine);background:#fff;color:var(--wine);border-radius:6px;padding:8px 14px;min-height:40px;cursor:pointer}
 #v-clientes button[type="submit"]{background:var(--wine);color:#fff}#cllist td button{margin:2px 0}button.bajar{font:inherit;font-size:13px;border:1px solid var(--wine);background:#fff;color:var(--wine);border-radius:6px;padding:4px 10px;cursor:pointer}
 button[data-bajar]:disabled{opacity:.5}
